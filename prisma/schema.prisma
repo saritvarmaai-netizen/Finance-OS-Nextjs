@@ -1,0 +1,162 @@
+// FinanceOS Database Schema
+// Local-first personal finance management for Indian households
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ─── BANKING ──────────────────────────────────────────
+
+model Account {
+  id             String   @id @default(cuid())
+  bank           String   // Bank name e.g. "SBI"
+  name           String   // Account name e.g. "Savings Account"
+  entity         String   // "personal" | "huf" | "firm"
+  balance        Float    @default(0)
+  monthlyInflow  Float    @default(0)
+  monthlyOutflow Float    @default(0)
+  isClubbed      Boolean  @default(false)  // true for minor child accounts
+  isAutoFD       Boolean  @default(false)  // true for firm current with auto-FD
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  transactions   Transaction[]
+  fixedDeposits  FixedDeposit[]
+}
+
+model FixedDeposit {
+  id             String   @id @default(cuid())
+  accountId      String
+  account        Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  entity         String   // "personal" | "huf" | "firm"
+  principal      Float
+  rate           Float    // Annual rate in percent e.g. 7.25
+  startDate      String   // DD-MM-YYYY format
+  maturityDate   String   // DD-MM-YYYY format
+  maturityAmount Float    // Pre-calculated at time of entry
+  tdsExpected    Float    @default(0)
+  isAutoFD       Boolean  @default(false)
+  isClubbed      Boolean  @default(false)
+  status         String   @default("active") // "active" | "maturing" | "matured"
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+}
+
+model Transaction {
+  id           String   @id @default(cuid())
+  accountId    String
+  account      Account  @relation(fields: [accountId], references: [id], onDelete: Cascade)
+  date         String   // DD-MM-YYYY format (Indian format)
+  description  String
+  category     String   // "Salary" | "Investment" | "Dividend" | "FD Interest" | "Utilities" | "FD Creation" | "Transfer" | "Other"
+  debit        Float    @default(0)
+  credit       Float    @default(0)
+  entity       String   // "personal" | "huf" | "firm"
+  aiConfidence Int      @default(99) // 0-100
+  isTransfer   Boolean  @default(false)
+  notes        String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+}
+
+// ─── INVESTMENTS ───────────────────────────────────────
+
+model MFHolding {
+  id           String    @id @default(cuid())
+  name         String    // Full fund name
+  amc          String    // AMC name e.g. "PPFAS"
+  category     String    // "Flexi Cap" | "Large Cap" | "Mid Cap" | "Small Cap" | "ELSS" | "Index" | "Debt"
+  entity       String    // "personal" | "huf" | "firm"
+  units        Float
+  avgNAV       Float     // Average buy NAV — used for invested amount calculation
+  currentNAV   Float     // Latest NAV — updated via MFAPI
+  schemeCode   String?   // MFAPI scheme code for live NAV fetch e.g. "122639"
+  xirr         Float     @default(0)
+  taxType      String    @default("LTCG") // "LTCG" | "STCG"
+  lastNavUpdate DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  // Computed fields — calculated on read, NOT stored
+  // invested = units * avgNAV
+  // currentValue = units * currentNAV
+  // gain = currentValue - invested
+  // gainPct = (gain / invested) * 100
+}
+
+model ShareHolding {
+  id          String   @id @default(cuid())
+  symbol      String   // NSE symbol e.g. "INFY"
+  company     String   // Full company name
+  exchange    String   @default("NSE") // "NSE" | "BSE"
+  sector      String   // "IT" | "Banking" | "Energy" | "FMCG" | "Pharma" | etc.
+  entity      String   // "personal" | "huf" | "firm"
+  qty         Int
+  avgPrice    Float    // Average buy price
+  cmp         Float    // Current market price
+  dividendFY  Float    @default(0) // Dividend received this FY
+  taxType     String   @default("LTCG") // "LTCG" | "STCG"
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  // Computed fields — calculated on read, NOT stored
+  // invested = qty * avgPrice
+  // currentValue = qty * cmp
+  // gain = currentValue - invested
+  // gainPct = (gain / invested) * 100
+}
+
+// ─── TAX RECORDS ──────────────────────────────────────
+
+model LTCGRecord {
+  id        String   @id @default(cuid())
+  fy        String   // "2025-26"
+  entity    String   // "personal" | "huf"
+  booked    Float    @default(0) // LTCG booked so far this FY
+  limit     Float    @default(125000) // Annual exemption limit
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ─── SYSTEM ────────────────────────────────────────────
+
+model ActivityLog {
+  id          String   @id @default(cuid())
+  action      String   // "CREATE" | "UPDATE" | "DELETE" | "IMPORT" | "RESET" | "AI_CALL"
+  category    String   // "banking" | "mutual_funds" | "shares" | "income_tax" | "settings" | "system"
+  description String
+  before      String?  // JSON string of before state
+  after       String?  // JSON string of after state
+  impact      String?  // Human readable impact e.g. "Portfolio value changed by +₹4,154"
+  source      String   @default("manual") // "manual" | "live_api" | "import" | "ai" | "system"
+  createdAt   DateTime @default(now())
+}
+
+model AppSetting {
+  key       String   @id // e.g. "aiProvider", "aiMode", "selectedFY"
+  value     String   // JSON stringified value
+  updatedAt DateTime @updatedAt
+}
+
+// ─── NOTIFICATIONS ──────────────────────────────────────
+
+model Notification {
+  id          String   @id @default(cuid())
+  type        String   // "fd_maturity" | "advance_tax" | "ltcg_threshold" | "idle_cash" | "nav_stale" | "system"
+  priority    String   @default("medium") // "high" | "medium" | "low"
+  title       String
+  message     String
+  details     String?  // JSON string with additional details
+  linkTo      String?  // Page to navigate to when clicked e.g. "/banking"
+  entityId    String?  // Related entity ID if applicable
+  isRead      Boolean  @default(false)
+  isDismissed Boolean  @default(false)
+  dueDate     String?  // DD-MM-YYYY format for time-sensitive notifications
+  createdAt   DateTime @default(now())
+  readAt      DateTime?
+}
